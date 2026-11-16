@@ -34,6 +34,7 @@ export function boot(root) {
         <button data-tab="play" class="active">Play</button>
         <button data-tab="drills">Drills</button>
         <button data-tab="ranges">Ranges</button>
+        <button data-tab="review">Review</button>
       </nav>
       <div id="session-stats"></div>
     </header>
@@ -42,11 +43,15 @@ export function boot(root) {
     tab: "play",
     table: createTable("reg"),
     hand: null,
-    session: { hands: 0, profit: 0 },
+    session: { hands: 0, profit: 0, history: [] },
     showCoach: true,
     busy: false,
     drill: null,
-    drillScore: { asked: 0, correct: 0, streak: 0 },
+    drillMode: "preflop",
+    drillScores: {
+      preflop: { asked: 0, correct: 0, streak: 0 },
+      postflop: { asked: 0, correct: 0, streak: 0 },
+    },
     vilPreset: "tight",
     solving: false,
     solveResult: null,
@@ -68,6 +73,7 @@ export function render(state) {
   updateStats(state);
   if (state.tab === "play") renderPlay(state, view);
   else if (state.tab === "drills") renderDrills(state, view);
+  else if (state.tab === "review") renderReview(state, view);
   else renderRanges(state, view);
 }
 
@@ -101,9 +107,26 @@ function finishHand(state) {
   const hero = heroSeat(hand);
   const heroWon = (hand.winners ?? []).filter((w) => hand.seats[w.seat].isHero);
   const won = heroWon.reduce((s, w) => s + w.amount, 0);
+  const profit = won - hero.totalCommitted;
   state.session.hands += 1;
-  state.session.profit += won - hero.totalCommitted;
+  state.session.profit += profit;
+  state.session.history.push({
+    n: state.session.hands,
+    hole: [...hero.hole],
+    board: [...hand.board],
+    profit: Math.round(profit * 100) / 100,
+    showdown: hand.street === "showdown",
+    decisions: hand.decisions ?? [],
+    log: [...hand.log],
+  });
   render(state);
+}
+
+// Normalize coach + engine actions to one vocabulary for mistake detection.
+export function normAction(action) {
+  if (action === "open" || action === "3-bet" || action === "4-bet" || action === "raise") return "raise";
+  if (action === "call-allin") return "call";
+  return action; // fold | check | call | bet
 }
 
 function pumpAI(state) {
@@ -154,6 +177,23 @@ export function heroAct(state, type, amount = 0) {
   if (!hand || hand.winners) return;
   const hero = heroSeat(hand);
   if (hand.acting !== hero.seat) return;
+  // Record the coach's opinion before acting, for session review.
+  try {
+    const suggestion = heroSuggestion(hand);
+    const taken = normAction(type);
+    (hand.decisions ??= []).push({
+      street: hand.street,
+      pot: Math.round(hand.pot * 100) / 100,
+      toCall: Math.round(toCallAmount(hand, hero.seat) * 100) / 100,
+      suggested: describeSuggestion(suggestion),
+      suggestedAction: normAction(suggestion.action),
+      taken,
+      match: normAction(suggestion.action) === taken,
+      reasons: suggestion.reasons ?? [],
+    });
+  } catch {
+    // Suggestion must never block play.
+  }
   applyAction(hand, hero.seat, amount > 0 ? { type, amount } : { type });
   if (hand.winners) finishHand(state);
   else pumpAI(state);
@@ -405,22 +445,79 @@ function randomHole(rng = Math.random) {
   return [deck[0], deck[1]];
 }
 
-function newPreflopDrill() {
+export function newPreflopDrill() {
   const positions = ["UTG", "HJ", "CO", "BTN", "SB"];
   const position = positions[Math.floor(Math.random() * positions.length)];
   return { kind: "preflop", hole: randomHole(), position, facing: { type: "unopened" } };
 }
 
+export function newPostflopDrill() {
+  const deck = shuffle(fullDeck());
+  const hole = [deck[0], deck[1]];
+  const roll = Math.random();
+  const street = roll < 0.6 ? "flop" : roll < 0.85 ? "turn" : "river";
+  const board = street === "flop" ? deck.slice(2, 5) : street === "turn" ? deck.slice(2, 6) : deck.slice(2, 7);
+  const pot = Math.round((8 + Math.random() * 17) * 2) / 2;
+  const facingBet = Math.random() < 0.5;
+  const toCall = facingBet ? Math.round(pot * (0.3 + Math.random() * 0.5) * 2) / 2 : 0;
+  return {
+    kind: "postflop",
+    hole,
+    board,
+    street,
+    pot,
+    toCall,
+    betSize: toCall,
+    stackBehind: Math.round(40 + Math.random() * 60),
+    inPosition: Math.random() < 0.5,
+  };
+}
+
+function newDrill(mode) {
+  return mode === "postflop" ? newPostflopDrill() : newPreflopDrill();
+}
+
+function drillScoreOf(state) {
+  const mode = state.drillMode ?? "preflop";
+  state.drillScores ??= { preflop: { asked: 0, correct: 0, streak: 0 }, postflop: { asked: 0, correct: 0, streak: 0 } };
+  return state.drillScores[mode];
+}
+
 function renderDrills(state, view) {
-  if (!state.drill) state.drill = newPreflopDrill();
+  const mode = state.drillMode ?? "preflop";
+  state.drillMode = mode;
+  if (!state.drill || state.drill.kind !== mode) state.drill = newDrill(mode);
+  if (state.drill.kind === "postflop") return renderPostflopDrill(state, view);
+  return renderPreflopDrill(state, view);
+}
+
+function drillTabs(state) {
+  const mode = state.drillMode ?? "preflop";
+  return `<div class="range-tabs">
+    ${["preflop", "postflop"].map((m) => `<button class="btn${m === mode ? " primary" : ""}" data-mode="${m}">${m}</button>`).join("")}
+  </div>`;
+}
+
+function bindDrillTabs(state, view) {
+  view.querySelectorAll("[data-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.drillMode = btn.dataset.mode;
+      state.drill = newDrill(state.drillMode);
+      render(state);
+    });
+  });
+}
+
+function renderPreflopDrill(state, view) {
   const d = state.drill;
-  const s = state.drillScore;
+  const s = drillScoreOf(state);
   const correct = suggestPreflop({ hole: d.hole, position: d.position, facing: d.facing }).action;
   const options = ["open", "fold"];
 
   view.innerHTML = `
     <div class="panel">
       <h3>Preflop drill — open or fold?</h3>
+      ${drillTabs(state)}
       <div class="drill-score">Accuracy ${s.asked ? Math.round((s.correct / s.asked) * 100) : "—"}% (${s.correct}/${s.asked}) · Streak ${s.streak}</div>
       <div class="drill-big">Position <b>${d.position}</b>, unopened pot. Your hand:</div>
       ${cardsHTML(d.hole)}
@@ -435,6 +532,7 @@ function renderDrills(state, view) {
       <p class="disclaimer">Answers come from the same 6-max RFI charts the coach uses. Green = in range, red = out. Drill until 90%+ feels automatic.</p>
     </div></aside>`;
 
+  bindDrillTabs(state, view);
   view.querySelectorAll("[data-answer]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const answer = btn.dataset.answer;
@@ -451,6 +549,7 @@ function renderDrills(state, view) {
         ? `<span style="color:var(--green)">Correct — ${correct}.</span>`
         : `<span style="color:var(--red)">Wrong — correct is <b>${correct}</b>.</span>`;
       setTimeout(() => {
+        if (state.drillMode !== "preflop") return;
         state.drill = newPreflopDrill();
         render(state);
       }, 1100);
@@ -458,6 +557,124 @@ function renderDrills(state, view) {
   });
   view.querySelector("#drill-skip")?.addEventListener("click", () => {
     state.drill = newPreflopDrill();
+    render(state);
+  });
+}
+
+function renderPostflopDrill(state, view) {
+  const d = state.drill;
+  const s = drillScoreOf(state);
+  const suggestion = suggestPostflop({ ...d, equitySamples: 3000 });
+  const correct = suggestion.action;
+  const options = d.toCall > 0 ? ["call", "fold", "raise"] : ["bet", "check"];
+
+  view.innerHTML = `
+    <div class="panel">
+      <h3>Postflop drill — ${d.toCall > 0 ? "call, fold, or raise?" : "bet or check?"}</h3>
+      ${drillTabs(state)}
+      <div class="drill-score">Accuracy ${s.asked ? Math.round((s.correct / s.asked) * 100) : "—"}% (${s.correct}/${s.asked}) · Streak ${s.streak}</div>
+      <div class="drill-big">${d.street.toUpperCase()} · pot <b>${d.pot}bb</b>${d.toCall > 0 ? ` · to call <b>${d.toCall}bb</b>` : ""} · behind <b>${d.stackBehind}bb</b> · ${d.inPosition ? "in position" : "out of position"}</div>
+      <div class="drill-big">Your hand: <b>${d.hole.map(cardToString).join(" ")}</b></div>
+      ${cardsHTML(d.hole)}
+      <div style="margin:8px 0">${cardsHTML(d.board)}</div>
+      <div class="drill-answers">
+        ${options.map((o) => `<button class="btn" data-answer="${o}">${o}</button>`).join("")}
+      </div>
+      <div id="drill-feedback"></div>
+      <div style="margin-top:10px"><button class="btn" id="drill-skip">Skip</button></div>
+    </div>
+    <aside><div class="panel"><h3>How it works</h3>
+      <p class="disclaimer">Answers come from the coach: equity vs pot odds, draws, board texture, position. Sizes don't matter here — only the action.</p>
+    </div></aside>`;
+
+  bindDrillTabs(state, view);
+  view.querySelectorAll("[data-answer]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const answer = btn.dataset.answer;
+      const ok = answer === correct;
+      s.asked += 1;
+      if (ok) {
+        s.correct += 1;
+        s.streak += 1;
+      } else {
+        s.streak = 0;
+      }
+      const fb = view.querySelector("#drill-feedback");
+      fb.innerHTML = ok
+        ? `<span style="color:var(--green)">Correct — ${describeSuggestion(suggestion)}.</span>`
+        : `<span style="color:var(--red)">Wrong — correct is <b>${describeSuggestion(suggestion)}</b>.</span>
+           <ul id="coach-reasons">${suggestion.reasons.map((r) => `<li>${r}</li>`).join("")}</ul>
+           ${suggestion.stats ? `<div id="coach-equity">Equity ${Math.round(suggestion.stats.equity * 100)}%</div>` : ""}`;
+      setTimeout(() => {
+        if (state.drillMode !== "postflop") return;
+        state.drill = newPostflopDrill();
+        render(state);
+      }, 4000);
+    });
+  });
+  view.querySelector("#drill-skip")?.addEventListener("click", () => {
+    state.drill = newPostflopDrill();
+    render(state);
+  });
+}
+
+// ---------- RANGES ----------
+
+function renderReview(state, view) {
+  const history = state.session.history;
+  const selected = history.find((h) => h.n === state.reviewHand);
+  if (selected) return renderHandDetail(state, view, selected);
+  const sorted = [...history].sort((a, b) => a.profit - b.profit);
+  const mistakes = (h) => h.decisions.filter((d) => !d.match).length;
+  const totalMistakes = history.reduce((s, h) => s + mistakes(h), 0);
+  const totalDecisions = history.reduce((s, h) => s + h.decisions.length, 0);
+
+  view.innerHTML = `
+    <div class="panel">
+      <h3>Session review — biggest losers first</h3>
+      <div class="drill-score">${history.length} hands · ${totalDecisions} decisions · ${totalMistakes} deviations from coach (${totalDecisions ? Math.round((totalMistakes / totalDecisions) * 100) : 0}%)</div>
+      ${sorted.length === 0 ? `<p class="disclaimer">No hands yet — play a few first.</p>` : `
+      <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+        ${sorted.map((h) => `
+          <button class="btn" data-hand="${h.n}" style="text-align:left;display:flex;gap:10px;justify-content:space-between">
+            <span>Hand #${h.n} · ${h.hole.map(cardToString).join(" ")}${h.board.length ? " · " + h.board.map(cardToString).join(" ") : ""}${h.showdown ? " · SD" : ""}</span>
+            <span style="color:${h.profit >= 0 ? "var(--green)" : "var(--red)"}">${h.profit >= 0 ? "+" : ""}${h.profit.toFixed(1)}bb</span>
+            <span class="disclaimer">${h.decisions.length} decisions · ${mistakes(h)} deviations</span>
+          </button>`).join("")}
+      </div>`}
+    </div>
+    <aside><div class="panel"><h3>How it works</h3>
+      <p class="disclaimer">A "deviation" means you took a different action than the coach suggested — not necessarily a mistake, but worth re-checking. Click a hand for the street-by-street comparison.</p>
+    </div></aside>`;
+  view.querySelectorAll("[data-hand]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.reviewHand = parseInt(btn.dataset.hand, 10);
+      render(state);
+    });
+  });
+}
+
+function renderHandDetail(state, view, h) {
+  const mistakes = h.decisions.filter((d) => !d.match).length;
+  view.innerHTML = `
+    <div class="panel">
+      <h3>Hand #${h.n} · <span style="color:${h.profit >= 0 ? "var(--green)" : "var(--red)"}">${h.profit >= 0 ? "+" : ""}${h.profit.toFixed(1)}bb</span> · ${mistakes} deviation${mistakes === 1 ? "" : "s"}</h3>
+      <div class="drill-big">Your hand: <b>${h.hole.map(cardToString).join(" ")}</b></div>
+      ${cardsHTML(h.hole)}
+      ${h.board.length ? `<div style="margin:8px 0">${cardsHTML(h.board)}</div>` : ""}
+      <div style="margin-top:8px"><button class="btn" id="back-to-review">← All hands</button></div>
+      <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+        ${h.decisions.length === 0 ? `<p class="disclaimer">No hero decisions (blinds folded through, or hand ended before your action).</p>` : h.decisions.map((d, i) => `
+          <div class="panel" style="border-left:3px solid ${d.match ? "var(--green)" : "var(--red)"}">
+            <div><b>${i + 1}. ${d.street}</b> · pot ${d.pot}bb${d.toCall > 0 ? ` · to call ${d.toCall}bb` : ""}</div>
+            <div>You: <b>${d.taken}</b> · Coach: <b>${d.suggested}</b> ${d.match ? "✓" : "✗"}</div>
+            ${d.match ? "" : `<ul id="coach-reasons">${d.reasons.map((r) => `<li>${r}</li>`).join("")}</ul>`}
+          </div>`).join("")}
+      </div>
+    </div>
+    <aside><div class="panel"><h3>Hand log</h3><ul id="hand-log">${h.log.map((l) => `<li>${l}</li>`).join("")}</ul></div></aside>`;
+  view.querySelector("#back-to-review")?.addEventListener("click", () => {
+    state.reviewHand = null;
     render(state);
   });
 }
