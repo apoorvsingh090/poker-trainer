@@ -13,6 +13,7 @@ import {
 } from "../poker/hand.js";
 import { decidePostflop, decidePreflop, toEngineAction, LEVELS } from "../poker/opponent.js";
 import { describeSuggestion, suggestPostflop, suggestPreflop, POSITIONS } from "../poker/coach.js";
+import { solveRiver, riverRange, rangeComboCount, RIVER_PRESETS } from "../poker/river.js";
 import { expandRange } from "../poker/ranges.js";
 import { cardHTML, cardsHTML, rangeGridHTML } from "./widgets.js";
 
@@ -46,6 +47,10 @@ export function boot(root) {
     busy: false,
     drill: null,
     drillScore: { asked: 0, correct: 0, streak: 0 },
+    vilPreset: "tight",
+    solving: false,
+    solveResult: null,
+    solveCache: {},
   };
   root.querySelectorAll("nav button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -82,6 +87,8 @@ function newHand(state) {
   }
   state.hand = startHand(state.table);
   state.session.hands += 0; // counted at hand end
+  state.solveResult = null;
+  state.solving = false;
   pumpAI(state);
 }
 
@@ -177,6 +184,105 @@ function heroSuggestion(hand) {
   });
 }
 
+// Posture for the river solver: hero IP = hero acts last postflop.
+function heroIsIP(hand, hero) {
+  const order = [];
+  for (let i = 1; i <= 6; i += 1) {
+    const seat = (hand.button + i) % 6;
+    const s = hand.seats[seat];
+    if (!s.folded && !s.allIn) order.push(seat);
+  }
+  if (order.length === 0) return true;
+  return order[order.length - 1] === hero.seat;
+}
+
+function riverSolverHTML(state, hand) {
+  if (hand.street !== "river" || hand.winners) return "";
+  const acted = hand.seats.some((s) => s.committed > 0);
+  if (acted) return `<div class="disclaimer">River solver runs from the top of the river (before any river bets).</div>`;
+  if (state.solveResult) {
+    const r = state.solveResult;
+    const bar = (label, prob) => {
+      const pct = Math.round(prob * 100);
+      return `<div>${label}: <b>${pct}%</b> <span style="display:inline-block;background:var(--gold);height:8px;width:${pct}px"></span></div>`;
+    };
+    return `<div class="panel" style="margin-top:8px"><h3>River solve (equilibrium)</h3>
+      <div class="disclaimer">${r.note}</div>
+      <div style="margin:6px 0"><b>Your ${r.heroHand} @ ${r.spotLabel}:</b></div>
+      ${r.heroStrat.map((s) => bar(s.action, s.prob)).join("")}
+      <div style="margin:6px 0"><b>Range average:</b></div>
+      ${r.aggregate.map((s) => bar(`${s.action} (${s.kind})`, s.freq)).join("")}
+      <div class="disclaimer">${r.iterations} iterations · ${r.timing} · ${r.gapText}</div>
+      <button class="btn" id="solve-river">Re-solve</button>
+    </div>`;
+  }
+  return `<div style="margin-top:8px">
+    <label class="disclaimer">Villain range
+      <select id="vil-preset">
+        ${Object.entries(RIVER_PRESETS).map(([k, v]) => `<option value="${k}"${state.vilPreset === k ? " selected" : ""}>${v}</option>`).join("")}
+      </select>
+    </label>
+    <button class="btn" id="solve-river"${state.solving ? " disabled" : ""}>${state.solving ? "Solving…" : "Solve river (equilibrium)"}</button>
+    <div class="disclaimer">Heads-up approximation vs the field. Ranges: ${RIVER_PRESETS[state.vilPreset]}.</div>
+  </div>`;
+}
+
+const SOLVE_ITERS = { tight: 2000, typical: 1200, wide: 500 };
+
+export async function runRiverSolve(state) {
+  const hand = state.hand;
+  if (!hand || hand.street !== "river" || hand.winners) return;
+  const hero = heroSeat(hand);
+  const heroIP = heroIsIP(hand, hero);
+  const boardKey = hand.board.map(cardToString).join("");
+  const vilStack = Math.max(...hand.seats.filter((s) => !s.isHero && !s.folded).map((s) => s.stack), 1);
+  const key = `${boardKey}|${state.vilPreset}|${heroIP}|${hand.pot.toFixed(1)}|${hero.stack.toFixed(1)}|${vilStack.toFixed(1)}`;
+  if (state.solveCache[key]) {
+    state.solveResult = state.solveCache[key];
+    render(state);
+    return;
+  }
+  state.solving = true;
+  state.solveResult = null;
+  render(state);
+  await new Promise((r) => setTimeout(r, 30)); // paint "Solving…" before the blocking solve
+  const t0 = performance.now();
+  const heroRange = riverRange(hand.board, state.vilPreset, hero.hole);
+  const vilRange = riverRange(hand.board, state.vilPreset);
+  const solved = solveRiver({
+    board: hand.board,
+    pot: hand.pot,
+    stacks: { hero: hero.stack, villain: vilStack },
+    heroRange,
+    villainRange: vilRange,
+    heroIP,
+    iterations: SOLVE_ITERS[state.vilPreset] ?? 1200,
+    seed: (Date.now() % 100000) + 1,
+  });
+  const timing = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+  const spotHist = heroIP ? "k" : "";
+  const heroStrat = solved.heroHandStrategy(hero.hole, spotHist) ?? [];
+  const aggregate = solved.aggregateFrequencies(spotHist) ?? [];
+  const exp = solved.exploitability();
+  const gapText = exp
+    ? `Equilibrium gap ≈ ${exp.gapPctPot.toFixed(1)}% of pot (upper bound; includes ~2% exploration noise).`
+    : "Equilibrium gap n/a for ranges this large.";
+  const result = {
+    note: `Heads-up approximation (${heroIP ? "hero in position" : "hero out of position"}), villain range: ${RIVER_PRESETS[state.vilPreset]}. ${rangeComboCount(vilRange)} villain combos.`,
+    heroHand: hero.hole.map(cardToString).join(" "),
+    spotLabel: heroIP ? "after villain checks" : "first to act",
+    heroStrat,
+    aggregate,
+    iterations: solved.iterations,
+    timing,
+    gapText,
+  };
+  state.solveCache[key] = result;
+  state.solveResult = result;
+  state.solving = false;
+  render(state);
+}
+
 function renderPlay(state, view) {
   const hand = state.hand;
   const hero = heroSeat(hand);
@@ -226,6 +332,7 @@ function renderPlay(state, view) {
         <ul id="coach-reasons">${suggestion.reasons.map((r) => `<li>${r}</li>`).join("")}</ul>
         ${suggestion.stats ? `<div id="coach-equity">Equity ${Math.round(suggestion.stats.equity * 100)}%${suggestion.stats.exact ? " (exact)" : ""} · SPR ${suggestion.stats.spr.toFixed(1)}</div>` : ""}
         <div class="disclaimer">Solver-inspired heuristics, not solver output.</div>
+        ${riverSolverHTML(state, hand)}
       </div>`
     : "";
 
@@ -267,6 +374,14 @@ function renderPlay(state, view) {
   view.querySelector("#next-hand")?.addEventListener("click", () => {
     newHand(state);
     render(state);
+  });
+  view.querySelector("#vil-preset")?.addEventListener("change", (e) => {
+    state.vilPreset = e.target.value;
+    state.solveResult = null;
+    render(state);
+  });
+  view.querySelector("#solve-river")?.addEventListener("click", () => {
+    runRiverSolve(state);
   });
   view.querySelectorAll("[data-act]").forEach((btn) => {
     btn.addEventListener("click", () => {
