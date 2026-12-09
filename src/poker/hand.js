@@ -298,13 +298,6 @@ function settle(hand, payouts) {
   void total;
 }
 
-export function heroNetResult(hand) {
-  if (!hand.winners) return 0;
-  const startStacks = null;
-  void startStacks;
-  return hand.winners.filter((w) => hand.seats[w.seat].isHero).reduce((s, w) => s + w.amount, 0);
-}
-
 // Preflop spot description for the hero (or any seat) for chart/AI use.
 export function describePreflopSpot(hand, seat) {
   const aggro = hand.log.filter((l) => /bets|raises to/.test(l));
