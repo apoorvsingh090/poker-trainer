@@ -1,60 +1,89 @@
 :root {
+  /* AGORA tokens (page chrome); felt/cards keep poker identity below */
   --felt: #0d5c34;
   --felt-dark: #083b22;
   --gold: #e8b64c;
-  --panel: #101418;
-  --panel-2: #171d24;
-  --ink: #e8ecef;
-  --dim: #9aa4ae;
-  --red: #d94f4f;
-  --green: #4caf7d;
-  --blue: #4f9fd9;
+  --panel: #05070d;
+  --panel-2: rgba(255, 255, 255, 0.035);
+  --line: rgba(255, 255, 255, 0.09);
+  --ink: #e8ecf5;
+  --dim: #9aa3b8;
+  --faint: #626b82;
+  --red: #f7768e;
+  --green: #74c69d;
+  --blue: #7aa2f7;
+  --grad: linear-gradient(92deg, #7aa2f7, #bb9af7 38%, #f7768e 72%, #e8a87c);
 }
 
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  background: var(--panel);
+  background-color: var(--panel);
+  background-image:
+    radial-gradient(900px 500px at 18% -10%, rgba(122, 162, 247, 0.14), transparent 60%),
+    radial-gradient(800px 480px at 88% 0%, rgba(247, 118, 142, 0.1), transparent 60%),
+    radial-gradient(700px 600px at 50% 115%, rgba(187, 154, 247, 0.1), transparent 60%);
   color: var(--ink);
-  font-family: "Segoe UI", system-ui, sans-serif;
+  font-family: Inter, system-ui, sans-serif;
   min-height: 100vh;
+}
+
+:focus-visible { outline: 2px solid #bb9af7; outline-offset: 2px; border-radius: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
 header {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 10px 18px;
-  background: var(--panel-2);
-  border-bottom: 1px solid #2a333d;
+  padding: 12px 18px;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  backdrop-filter: blur(16px);
+  background: rgba(5, 7, 13, 0.82);
+  border-bottom: 1px solid var(--line);
 }
 
 header h1 {
+  font-family: "Space Grotesk", Inter, sans-serif;
   font-size: 18px;
   margin: 0;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 
-header h1 span { color: var(--gold); }
+header h1 span {
+  background: var(--grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
 
 nav { display: flex; gap: 8px; margin-left: 12px; }
 
 nav button, .btn {
-  background: #232c36;
+  background: rgba(255, 255, 255, 0.06);
   color: var(--ink);
-  border: 1px solid #35404c;
-  border-radius: 6px;
-  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 16px;
   cursor: pointer;
   font-size: 14px;
+  font-family: inherit;
+  transition: 0.18s;
 }
 
+nav button:hover, .btn:hover { transform: translateY(-1px); border-color: rgba(255, 255, 255, 0.25); }
+
 nav button.active, .btn.primary {
-  background: var(--gold);
-  border-color: var(--gold);
-  color: #1a1405;
-  font-weight: 600;
+  background: var(--grad);
+  border-color: transparent;
+  color: #0a0614;
+  font-weight: 700;
+  box-shadow: 0 4px 24px rgba(187, 154, 247, 0.35);
 }
 
 .btn:disabled { opacity: 0.45; cursor: default; }
@@ -99,7 +128,7 @@ main {
 .seat.hero-seat { border-color: #4f9fd9; }
 .seat.folded { opacity: 0.45; }
 .seat .name { font-size: 12px; color: var(--dim); }
-.seat .stack { font-size: 13px; font-weight: 600; }
+.seat .stack { font-size: 13px; font-weight: 600; font-family: "JetBrains Mono", monospace; }
 .seat .bet { font-size: 12px; color: var(--gold); min-height: 16px; }
 .seat .pos { font-size: 11px; color: var(--gold); }
 
@@ -118,7 +147,7 @@ main {
   text-align: center;
 }
 
-#pot { font-size: 18px; font-weight: 700; color: var(--gold); margin-bottom: 8px; }
+#pot { font-size: 18px; font-weight: 700; color: var(--gold); margin-bottom: 8px; font-family: "JetBrains Mono", monospace; }
 #street-label { font-size: 12px; color: var(--dim); margin-bottom: 6px; text-transform: uppercase; }
 
 .cards { display: flex; gap: 5px; justify-content: center; margin: 4px 0; }
@@ -155,18 +184,26 @@ main {
   align-items: center;
 }
 
-#bet-size { width: 90px; padding: 7px; border-radius: 6px; border: 1px solid #35404c; background: #0d1218; color: var(--ink); }
+#bet-size { width: 90px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(5, 7, 13, 0.6); color: var(--ink); font-family: "JetBrains Mono", monospace; }
 
 aside { display: flex; flex-direction: column; gap: 12px; }
 
 .panel {
   background: var(--panel-2);
-  border: 1px solid #2a333d;
-  border-radius: 10px;
-  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px 18px;
+  backdrop-filter: blur(8px);
 }
 
-.panel h3 { margin: 0 0 8px; font-size: 14px; color: var(--gold); text-transform: uppercase; letter-spacing: 0.6px; }
+.panel h3 {
+  margin: 0 0 10px;
+  font-family: "Space Grotesk", Inter, sans-serif;
+  font-size: 12px;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
 
 #coach-suggestion { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
 #coach-reasons { font-size: 13px; color: var(--dim); margin: 0; padding-left: 18px; }
